@@ -6,11 +6,10 @@
 支持长文本翻页
 跨平台支持 (Windows/Linux/macOS)
 """
-
 import argparse
 import sys
 import os
-
+import unicodedata
 # 跨平台导入
 try:
     import tty
@@ -18,13 +17,11 @@ try:
     HAS_TERMUX = True
 except ImportError:
     HAS_TERMUX = False
-
 try:
     import msvcrt
     HAS_MSVCRT = True
 except ImportError:
     HAS_MSVCRT = False
-
 from rich.console import Console
 from rich.theme import Theme
 from rich.markdown import Markdown as RichMarkdown
@@ -54,6 +51,65 @@ custom_theme = Theme({
 
 console = Console(theme=custom_theme)
 
+MAX_LINE_WIDTH = 80  # 每行最大显示宽度
+
+def char_width(ch: str) -> int:
+    """Returns the display column width of a single character."""
+    eaw = unicodedata.east_asian_width(ch)
+    return 2 if eaw in ('W', 'F') else 1
+
+def str_display_width(s: str) -> int:
+    """Returns the total display column width of a string."""
+    return sum(char_width(c) for c in s)
+
+
+def wrap_text(text: str, width: int = MAX_LINE_WIDTH) -> list[str]:
+    lines = []
+    for original_line in text.splitlines():
+        if str_display_width(original_line) <= width:
+            lines.append(original_line)
+        else:
+            words = []
+            current_word = ""
+            for char in original_line:
+                if char in (' ', '\t'):
+                    if current_word:
+                        words.append(current_word)
+                        current_word = ""
+                    words.append(char)
+                else:
+                    current_word += char
+            if current_word:
+                words.append(current_word)
+
+            current_line = ""
+            for word in words:
+                word_width = str_display_width(word)
+                current_line_width = str_display_width(current_line)
+                if word_width > width:
+                    if current_line:
+                        lines.append(current_line)
+                        current_line = ""
+                    chars_remaining = word
+                    while chars_remaining:
+                        temp_line = ""
+                        for ch in chars_remaining:
+                            if str_display_width(temp_line) + char_width(ch) <= width:
+                                temp_line += ch
+                            else:
+                                break
+                        if temp_line:
+                            lines.append(temp_line)
+                        chars_remaining = chars_remaining[len(temp_line):]
+                elif current_line_width + word_width > width:
+                    if current_line.strip():
+                        lines.append(current_line)
+                    current_line = word.lstrip() if word in (' ', '\t') else word
+                else:
+                    current_line += word
+            if current_line.strip():
+                lines.append(current_line)
+    return lines
 
 def read_file(file_path: str) -> str:
     """读取文件内容"""
@@ -70,11 +126,9 @@ def read_file(file_path: str) -> str:
         console.print(f"[red]错误: 读取文件失败 - {e}[/red]")
         sys.exit(1)
 
-
 def get_file_extension(file_path: str) -> str:
     """获取文件扩展名"""
     return os.path.splitext(file_path)[1].lower()
-
 
 def get_terminal_height() -> int:
     """获取终端高度"""
@@ -83,7 +137,6 @@ def get_terminal_height() -> int:
         return size.lines
     except OSError:
         return 24
-
 
 def get_key_unix() -> str:
     """Unix/Linux/macOS 获取按键"""
@@ -99,7 +152,6 @@ def get_key_unix() -> str:
         return ch
     finally:
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
-
 
 def get_key_windows() -> str:
     """Windows 获取按键"""
@@ -128,22 +180,22 @@ def get_key_windows() -> str:
         return 'G'
     return ch.decode('utf-8', errors='ignore')
 
-
 def render_plain_text_paged(content: str, dark_mode: bool = True) -> None:
     """渲染纯文本文件 - 冷色渐变 + 翻页"""
     from rich.layout import Layout
     from rich.console import Group
 
-    lines = content.splitlines()
+    # 先将内容按80字符宽度换行
+    lines = wrap_text(content, MAX_LINE_WIDTH)
     total_lines = len(lines)
 
     # 冷色调渐变配色 (6色循环)
     if dark_mode:
         colors = [
-            "#E9ECEF",  # 
+            "#E9ECEF",  #
             "#22b8cf",  # 青色
             "#51cf66",  # 绿色
-            "#51cf60",  # 
+            "#51cf60",  #
             "#CED4DA",  # 黄色
             "#ff6b6b",  # 红色
         ]
@@ -163,11 +215,10 @@ def render_plain_text_paged(content: str, dark_mode: bool = True) -> None:
     # 这样无论内容多少，状态栏始终钉在底部可见处。
     STATUS_ROWS = 1   # 状态栏占用的行数（不含 Panel 边框）
     PANEL_CHROME = 4  # Panel 上下边框 + 标题行 + padding = 4 行开销
-
     term_height = get_terminal_height()
+
     # 内容区可用行数 = 终端高度 - Panel边框开销 - 状态栏行数
     page_height = max(5, term_height - PANEL_CHROME - STATUS_ROWS)
-
     total_pages = max(1, (total_lines + page_height - 1) // page_height)
     current_page = 0
 
@@ -175,7 +226,6 @@ def render_plain_text_paged(content: str, dark_mode: bool = True) -> None:
         """生成内容区 Panel"""
         start = page_num * page_height
         end = min(start + page_height, total_lines)
-
         texts = []
         for i in range(start, end):
             line = lines[i]
@@ -183,7 +233,6 @@ def render_plain_text_paged(content: str, dark_mode: bool = True) -> None:
                 texts.append(Text(line, style=colors[i % len(colors)]))
             else:
                 texts.append(Text(""))
-
         return Panel(
             Group(*texts),
             title="[bold]📖 ColorText Reader[/bold]",
@@ -198,11 +247,10 @@ def render_plain_text_paged(content: str, dark_mode: bool = True) -> None:
         filled = int(progress * bar_width)
         progress_bar = (
             f"[cyan]{'█' * filled}[/cyan]"
-            f"[dim]{'░' * (bar_width - filled)}[/dim]"
+            f"[dim]{'▒' * (bar_width - filled)}[/dim]"
         )
         start_line = page_num * page_height + 1
         end_line = min((page_num + 1) * page_height, total_lines)
-
         table = Table(box=None, show_header=False, padding=(0, 0))
         table.add_column("left",   justify="left",   width=30)
         table.add_column("center", justify="center")
@@ -240,7 +288,6 @@ def render_plain_text_paged(content: str, dark_mode: bool = True) -> None:
                 else:
                     console.print("\n[yellow]当前环境不支持实时按键检测，已退出翻页模式[/yellow]")
                     break
-
                 if ch in ('q', 'Q'):
                     break
                 elif ch in ('j', '\x1b[B', ' ', '\x06'):  # 下一页
@@ -257,16 +304,14 @@ def render_plain_text_paged(content: str, dark_mode: bool = True) -> None:
                 elif ch == 'G':   # 末页
                     current_page = total_pages - 1
                     live.update(build_layout(current_page))
-
             except (KeyboardInterrupt, EOFError):
                 break
-
     console.print("[dim]已退出阅读模式[/dim]")
-
 
 def render_plain_text(content: str, dark_mode: bool = True) -> None:
     """渲染纯文本文件 - 冷色渐变 (无翻页)"""
-    lines = content.splitlines()
+    # 先将内容按80字符宽度换行
+    lines = wrap_text(content, MAX_LINE_WIDTH)
 
     # 冷色调渐变配色 (6色循环)
     if dark_mode:
@@ -295,12 +340,10 @@ def render_plain_text(content: str, dark_mode: bool = True) -> None:
         else:
             console.print("")
 
-
 def render_markdown(content: str) -> None:
     """渲染 Markdown 文件"""
     md = RichMarkdown(content, code_theme="monokai")
     console.print(md)
-
 
 def main():
     """主函数"""
@@ -315,7 +358,6 @@ def main():
   %(prog)s -f notes.txt --no-pager      禁用翻页
   %(prog)s < document.md                管道输入
   cat file.md | %(prog)s                从管道读取
-
 翻页操作:
   j / ↓   - 下一页
   k / ↑   - 上一页
@@ -325,26 +367,22 @@ def main():
   q       - 退出
         '''
     )
-
     parser.add_argument(
         '-f', '--file',
         type=str,
         help='要读取的文件路径'
     )
-
     parser.add_argument(
         '-t', '--theme',
         choices=['dark', 'light'],
         default='dark',
         help='颜色主题 (默认: dark)'
     )
-
     parser.add_argument(
         '--no-pager',
         action='store_true',
         help='禁用翻页模式 (txt 文件)'
     )
-
     args = parser.parse_args()
 
     dark_mode = args.theme == 'dark'
@@ -354,16 +392,13 @@ def main():
         ext = get_file_extension(args.file)
         if ext not in ['.md', '.txt']:
             console.print("[yellow]警告: 仅支持 .md 和 .txt 文件，已尝试读取[/yellow]")
-
         content = read_file(args.file)
-
         if ext == '.md':
             render_markdown(content)
         else:
             # txt 文件根据行数和翻页设置决定是否启用翻页
             line_count = len(content.splitlines())
             terminal_height = get_terminal_height()
-
             if args.no_pager or line_count <= terminal_height:
                 render_plain_text(content, dark_mode)
             else:
@@ -378,7 +413,6 @@ def main():
         else:
             line_count = len(content.splitlines())
             terminal_height = get_terminal_height()
-
             if args.no_pager or line_count <= terminal_height:
                 render_plain_text(content, dark_mode)
             else:
@@ -388,7 +422,6 @@ def main():
     # 无输入时显示帮助
     parser.print_help()
     console.print("\n[yellow]提示: 请使用 -f 参数指定文件，或通过管道输入内容[/yellow]")
-
 
 if __name__ == '__main__':
     main()
